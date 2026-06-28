@@ -1,5 +1,5 @@
 {
-  "name": "tenantkit",
+  "name": "@flaviomartil/tenantkit",
   "version": "0.1.0",
   "description": "Framework-agnostic multi-tenancy for Node: tenant context plus automatic query scoping (Mongoose adapter). Single-database, row-level, fail-closed.",
   "type": "module",
@@ -34,6 +34,9 @@
   ],
   "license": "MIT",
   "author": "flaviomartil",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/flaviomartil/tenantkit.git"
