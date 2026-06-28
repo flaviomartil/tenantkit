@@ -331,6 +331,14 @@ export function tenantScopePlugin(schema: Schema, opts: MongooseTenantOptions = 
     );
   });
 
+  schema.pre("validate", function (this: Record<string, unknown>) {
+    const value = getScopedValue(allowUnscoped, idType);
+    if (value === null) {
+      return;
+    }
+    forceStamp(this, tenantKey, value);
+  });
+
   schema.pre("save", function (this: Record<string, unknown>) {
     const value = getScopedValue(allowUnscoped, idType);
     if (value === null) {
