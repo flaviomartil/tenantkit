@@ -1,5 +1,5 @@
 {
-  "name": "@flaviomartil/tenantkit",
+  "name": "@flavio.martil/tenantkit",
   "version": "0.1.0",
   "description": "Framework-agnostic multi-tenancy for Node: tenant context plus automatic query scoping (Mongoose adapter). Single-database, row-level, fail-closed.",
   "type": "module",

@@ -32,14 +32,14 @@ flowchart TD
 
 Two layers:
 
-- **Core** (`@flaviomartil/tenantkit`, zero dependencies): the `AsyncLocalStorage` tenant context and an identification middleware. Reusable in any Node app.
-- **Mongoose adapter** (`@flaviomartil/tenantkit/mongoose`): a schema plugin that reads the context inside Mongoose pre-hooks and scopes reads, writes, aggregations and bulk writes.
+- **Core** (`@flavio.martil/tenantkit`, zero dependencies): the `AsyncLocalStorage` tenant context and an identification middleware. Reusable in any Node app.
+- **Mongoose adapter** (`@flavio.martil/tenantkit/mongoose`): a schema plugin that reads the context inside Mongoose pre-hooks and scopes reads, writes, aggregations and bulk writes.
 
 ## Install
 
 ```bash
-bun add @flaviomartil/tenantkit
-# or: npm install @flaviomartil/tenantkit
+bun add @flavio.martil/tenantkit
+# or: npm install @flavio.martil/tenantkit
 ```
 
 Mongoose is an optional peer dependency, only needed for the adapter.
@@ -49,7 +49,7 @@ Mongoose is an optional peer dependency, only needed for the adapter.
 1. Set the tenant per request. The resolver may be sync or async. By default the middleware is fail-closed: if it cannot resolve a tenant, it forwards `MissingTenantContextError` to your error handler.
 
 ```ts
-import { tenantMiddleware } from "@flaviomartil/tenantkit";
+import { tenantMiddleware } from "@flavio.martil/tenantkit";
 
 app.use(tenantMiddleware((req) => req.user?.ownerId));
 
@@ -67,7 +67,7 @@ app.use("/public", tenantMiddleware(() => undefined, { required: false }));
 2. Register the plugin on the models you want scoped.
 
 ```ts
-import { tenantScopePlugin } from "@flaviomartil/tenantkit/mongoose";
+import { tenantScopePlugin } from "@flavio.martil/tenantkit/mongoose";
 
 caseSchema.plugin(tenantScopePlugin, { tenantKey: "ownerId", ref: "User" });
 
@@ -94,7 +94,7 @@ With the default `idType: "objectId"`, a 24-hex tenant id is cast to an `ObjectI
 Work that runs outside a request (cron jobs, webhooks, seeds, migrations) has no tenant. Pick one:
 
 ```ts
-import { runWithTenant, runWithoutTenant } from "@flaviomartil/tenantkit";
+import { runWithTenant, runWithoutTenant } from "@flavio.martil/tenantkit";
 
 // run a job as a specific tenant
 await runWithTenant(ownerId, () => processTenant(ownerId));
@@ -129,7 +129,7 @@ These bypass Mongoose middleware by design and stay your responsibility. Keep ma
 
 ## API
 
-Core (`@flaviomartil/tenantkit`):
+Core (`@flavio.martil/tenantkit`):
 
 - `runWithTenant(tenantId, fn)` runs `fn` with the tenant in context.
 - `runWithoutTenant(fn)` runs `fn` with scoping disabled.
@@ -137,7 +137,7 @@ Core (`@flaviomartil/tenantkit`):
 - `tenantMiddleware(resolve, options?)`, `options: { required?: boolean (default true); onMissing?: (req, res, next) => void }`.
 - `MissingTenantContextError`, `InvalidTenantIdError`.
 
-Mongoose adapter (`@flaviomartil/tenantkit/mongoose`):
+Mongoose adapter (`@flavio.martil/tenantkit/mongoose`):
 
 - `tenantScopePlugin(schema, options)`.
 - `options: { tenantKey?: string (default "tenantId"); allowUnscoped?: boolean; addField?: boolean; ref?: string; idType?: "objectId" | "string" }`.
