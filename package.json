@@ -1,0 +1,54 @@
+{
+  "name": "tenantkit",
+  "version": "0.1.0",
+  "description": "Framework-agnostic multi-tenancy for Node: tenant context plus automatic query scoping (Mongoose adapter). Single-database, row-level, fail-closed.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./mongoose": {
+      "types": "./dist/adapters/mongoose.d.ts",
+      "import": "./dist/adapters/mongoose.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "bun test",
+    "prepublishOnly": "bun run build"
+  },
+  "keywords": [
+    "multi-tenancy",
+    "multitenant",
+    "tenant",
+    "saas",
+    "mongoose",
+    "async-local-storage",
+    "row-level-security"
+  ],
+  "license": "MIT",
+  "author": "flaviomartil",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flaviomartil/tenantkit.git"
+  },
+  "peerDependencies": {
+    "mongoose": ">=7"
+  },
+  "peerDependenciesMeta": {
+    "mongoose": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "mongoose": "^8.9.5",
+    "typescript": "^5.6.0"
+  }
+}
