@@ -1,4 +1,4 @@
-import { Schema, Types } from "mongoose";
+import mongoose, { Schema, type Query, type Aggregate, type CallbackError } from "mongoose";
 import { getTenantId, isUnscoped } from "../context.js";
 import { MissingTenantContextError } from "../errors.js";
 
@@ -10,188 +10,364 @@ export interface MongooseTenantOptions {
   idType?: "objectId" | "string";
 }
 
+type Dict = Record<string, unknown>;
+type FilterHook =
+  | "find"
+  | "findOne"
+  | "findOneAndUpdate"
+  | "findOneAndDelete"
+  | "findOneAndReplace"
+  | "countDocuments"
+  | "updateMany"
+  | "deleteMany"
+  | "replaceOne"
+  | "distinct";
+type UpdateHook = "findOneAndUpdate" | "updateMany";
+type ReplaceHook = "findOneAndReplace" | "replaceOne";
+
+const FILTER_HOOKS: Array<FilterHook> = [
+  "find",
+  "findOne",
+  "findOneAndUpdate",
+  "findOneAndDelete",
+  "findOneAndReplace",
+  "countDocuments",
+  "updateMany",
+  "deleteMany",
+  "replaceOne",
+  "distinct",
+];
+const UPDATE_HOOKS: Array<UpdateHook> = ["findOneAndUpdate", "updateMany"];
+const REPLACE_HOOKS: Array<ReplaceHook> = ["findOneAndReplace", "replaceOne"];
+const FIRST_STAGE_ONLY = new Set([
+  "$search",
+  "$searchMeta",
+  "$vectorSearch",
+  "$collStats",
+  "$indexStats",
+  "$documents",
+]);
+
+function isRecord(value: unknown): value is Dict {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function mergeTenantFilter(filter: unknown, tenantKey: string, value: unknown): Dict {
+  const next = isRecord(filter) ? { ...filter } : {};
+  next[tenantKey] = value;
+  return next;
+}
+
+function getScopedValue(
+  allowUnscoped: boolean,
+  idType: "objectId" | "string"
+): string | mongoose.Types.ObjectId | null {
+  const tenantId = resolveTenantScope(allowUnscoped);
+  return tenantId === null ? null : castTenantId(tenantId, idType);
+}
+
+function applyTenantFilter(query: Query<unknown, unknown>, tenantKey: string, value: unknown): void {
+  if (typeof query.where === "function") {
+    query.where({ [tenantKey]: value });
+  }
+}
+
 export function resolveTenantScope(allowUnscoped = false): string | null {
-  if (isUnscoped()) return null;
+  if (isUnscoped()) {
+    return null;
+  }
   const tenantId = getTenantId();
   if (!tenantId) {
-    if (allowUnscoped) return null;
+    if (allowUnscoped) {
+      return null;
+    }
     throw new MissingTenantContextError();
   }
   return tenantId;
 }
 
-const HEX24 = /^[a-f0-9]{24}$/i;
-
 export function castTenantId(
   tenantId: string,
-  idType: "objectId" | "string" = "objectId"
-): string | Types.ObjectId {
-  if (idType === "objectId" && HEX24.test(tenantId)) return new Types.ObjectId(tenantId);
+  idType: "objectId" | "string"
+): string | mongoose.Types.ObjectId {
+  if (idType === "objectId" && /^[0-9a-fA-F]{24}$/.test(tenantId)) {
+    return new mongoose.Types.ObjectId(tenantId);
+  }
   return tenantId;
 }
 
-type Dict = Record<string, unknown>;
-type TenantValue = string | Types.ObjectId;
-
-export function forceStamp(doc: Dict, tenantKey: string, value: TenantValue): void {
+export function forceStamp(doc: Dict, tenantKey: string, value: unknown): Dict {
   doc[tenantKey] = value;
+  return doc;
 }
 
-export function sanitizeUpdate(update: unknown, tenantKey: string, value: TenantValue): Dict {
-  const u: Dict = update && typeof update === "object" ? { ...(update as Dict) } : {};
-  delete u[tenantKey];
-  for (const operator of ["$unset", "$rename"] as const) {
-    const block = u[operator];
-    if (block && typeof block === "object") {
-      const copy: Dict = { ...(block as Dict) };
-      delete copy[tenantKey];
-      if (operator === "$rename") {
-        for (const k of Object.keys(copy)) if (copy[k] === tenantKey) delete copy[k];
-      }
-      if (Object.keys(copy).length) u[operator] = copy;
-      else delete u[operator];
+export function sanitizeUpdate(
+  update: Dict | null | undefined,
+  tenantKey: string,
+  value: unknown
+): Dict {
+  const next = isRecord(update) ? { ...update } : {};
+  const set = isRecord(next.$set) ? { ...next.$set } : {};
+
+  set[tenantKey] = value;
+  next.$set = set;
+
+  delete next[tenantKey];
+
+  if (isRecord(next.$unset)) {
+    const unset = { ...next.$unset };
+    delete unset[tenantKey];
+    if (Object.keys(unset).length === 0) {
+      delete next.$unset;
+    } else {
+      next.$unset = unset;
     }
   }
-  const set: Dict = u.$set && typeof u.$set === "object" ? { ...(u.$set as Dict) } : {};
-  set[tenantKey] = value;
-  u.$set = set;
-  return u;
-}
 
-type BulkOp = Dict;
-
-export function scopeBulkOps(ops: BulkOp[], tenantKey: string, value: TenantValue): BulkOp[] {
-  return (ops ?? []).map((op) => {
-    const insert = op.insertOne as { document?: Dict } | undefined;
-    if (insert?.document) {
-      return { insertOne: { document: { ...insert.document, [tenantKey]: value } } };
-    }
-    for (const k of ["updateOne", "updateMany", "deleteOne", "deleteMany", "replaceOne"] as const) {
-      const o = op[k] as Dict | undefined;
-      if (o) {
-        const next: Dict = { ...o, filter: { ...((o.filter as Dict) ?? {}), [tenantKey]: value } };
-        const replacement = o.replacement as Dict | undefined;
-        if (k === "replaceOne" && replacement) {
-          next.replacement = { ...replacement, [tenantKey]: value };
-        }
-        return { [k]: next };
+  if (isRecord(next.$rename)) {
+    const rename = { ...next.$rename };
+    delete rename[tenantKey];
+    for (const key of Object.keys(rename)) {
+      if (rename[key] === tenantKey) {
+        delete rename[key];
       }
     }
-    return op;
+    if (Object.keys(rename).length === 0) {
+      delete next.$rename;
+    } else {
+      next.$rename = rename;
+    }
+  }
+
+  return next;
+}
+
+export function scopeBulkOps(
+  ops: Array<Dict>,
+  tenantKey: string,
+  value: unknown
+): Array<Dict> {
+  return ops.map((op) => {
+    const nextOp: Dict = { ...op };
+
+    if (isRecord(nextOp.insertOne)) {
+      const insertOne = { ...nextOp.insertOne };
+      const document = isRecord(insertOne.document) ? { ...insertOne.document } : {};
+      insertOne.document = forceStamp(document, tenantKey, value);
+      nextOp.insertOne = insertOne;
+      return nextOp;
+    }
+
+    if (isRecord(nextOp.updateOne)) {
+      const updateOne = { ...nextOp.updateOne };
+      updateOne.filter = mergeTenantFilter(updateOne.filter, tenantKey, value);
+      nextOp.updateOne = updateOne;
+      return nextOp;
+    }
+
+    if (isRecord(nextOp.updateMany)) {
+      const updateMany = { ...nextOp.updateMany };
+      updateMany.filter = mergeTenantFilter(updateMany.filter, tenantKey, value);
+      nextOp.updateMany = updateMany;
+      return nextOp;
+    }
+
+    if (isRecord(nextOp.deleteOne)) {
+      const deleteOne = { ...nextOp.deleteOne };
+      deleteOne.filter = mergeTenantFilter(deleteOne.filter, tenantKey, value);
+      nextOp.deleteOne = deleteOne;
+      return nextOp;
+    }
+
+    if (isRecord(nextOp.deleteMany)) {
+      const deleteMany = { ...nextOp.deleteMany };
+      deleteMany.filter = mergeTenantFilter(deleteMany.filter, tenantKey, value);
+      nextOp.deleteMany = deleteMany;
+      return nextOp;
+    }
+
+    if (isRecord(nextOp.replaceOne)) {
+      const replaceOne = { ...nextOp.replaceOne };
+      replaceOne.filter = mergeTenantFilter(replaceOne.filter, tenantKey, value);
+      const replacement = isRecord(replaceOne.replacement) ? { ...replaceOne.replacement } : {};
+      replaceOne.replacement = forceStamp(replacement, tenantKey, value);
+      nextOp.replaceOne = replaceOne;
+      return nextOp;
+    }
+
+    return nextOp;
   });
 }
 
-const FIRST_STAGE_ONLY = ["$search", "$searchMeta", "$vectorSearch", "$collStats", "$indexStats", "$documents"];
-
-export function injectAggregateMatch(pipeline: Dict[], tenantKey: string, value: TenantValue): void {
+export function injectAggregateMatch(
+  pipeline: Array<Dict>,
+  tenantKey: string,
+  value: unknown
+): void {
   const match: Dict = { $match: { [tenantKey]: value } };
   const first = pipeline[0];
-  if (first && typeof first === "object") {
-    const geoNear = first.$geoNear as Dict | undefined;
-    if (geoNear) {
-      geoNear.query = { ...((geoNear.query as Dict) ?? {}), [tenantKey]: value };
-      return;
-    }
-    if (FIRST_STAGE_ONLY.includes(Object.keys(first)[0])) {
+
+  if (!isRecord(first)) {
+    pipeline.unshift(match);
+    return;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(first, "$geoNear")) {
+    const geoNear = isRecord(first.$geoNear) ? { ...first.$geoNear } : {};
+    const query = isRecord(geoNear.query) ? { ...geoNear.query } : {};
+    query[tenantKey] = value;
+    geoNear.query = query;
+    first.$geoNear = geoNear;
+    return;
+  }
+
+  for (const key of FIRST_STAGE_ONLY) {
+    if (Object.prototype.hasOwnProperty.call(first, key)) {
       pipeline.splice(1, 0, match);
       return;
     }
   }
+
   pipeline.unshift(match);
 }
 
-const PURE_FILTER_HOOKS = [
-  "find", "findOne", "findOneAndUpdate", "findOneAndDelete", "findOneAndReplace",
-  "countDocuments", "updateMany", "deleteMany", "distinct", "exists",
-];
-const DUAL_FILTER_HOOKS = ["updateOne", "deleteOne", "replaceOne"];
-const PURE_UPDATE_HOOKS = ["updateMany", "findOneAndUpdate"];
-const PURE_REPLACE_HOOKS = ["findOneAndReplace"];
-const QUERY_ONLY = { query: true, document: false };
-
 export function tenantScopePlugin(schema: Schema, opts: MongooseTenantOptions = {}): void {
   const tenantKey = opts.tenantKey ?? "tenantId";
-  const allow = opts.allowUnscoped ?? false;
+  const allowUnscoped = opts.allowUnscoped ?? false;
   const addField = opts.addField ?? true;
+  const ref = opts.ref;
   const idType = opts.idType ?? "objectId";
 
   if (addField && !schema.path(tenantKey)) {
     schema.add({
       [tenantKey]: {
-        type: idType === "string" ? String : Schema.Types.ObjectId,
+        type: idType === "objectId" ? Schema.Types.ObjectId : String,
         index: true,
-        ...(opts.ref && idType === "objectId" ? { ref: opts.ref } : {}),
+        ...(ref ? { ref } : {}),
       },
     });
   }
 
-  const scoped = (): TenantValue | null => {
-    const tenantId = resolveTenantScope(allow);
-    return tenantId === null ? null : castTenantId(tenantId, idType);
-  };
+  for (const hook of FILTER_HOOKS) {
+    schema.pre(hook, function (this: Query<unknown, unknown>) {
+      const value = getScopedValue(allowUnscoped, idType);
+      if (value === null) {
+        return;
+      }
+      applyTenantFilter(this, tenantKey, value);
+    });
+  }
 
-  const pre = (name: string, fn: (...args: any[]) => unknown, options?: object): void => {
-    if (options) (schema.pre as any)(name, options, fn);
-    else (schema.pre as any)(name, fn);
-  };
+  for (const hook of UPDATE_HOOKS) {
+    schema.pre(hook, function (this: Query<unknown, unknown>) {
+      const value = getScopedValue(allowUnscoped, idType);
+      if (value === null) {
+        return;
+      }
+      this.setUpdate(
+        sanitizeUpdate(
+          this.getUpdate() as Record<string, unknown> | null | undefined,
+          tenantKey,
+          value
+        )
+      );
+    });
+  }
 
-  const filterHandler = function (this: { where(cond: Dict): unknown }): void {
-    const value = scoped();
-    if (value !== null && typeof this.where === "function") this.where({ [tenantKey]: value });
-  };
-  for (const op of PURE_FILTER_HOOKS) pre(op, filterHandler);
-  for (const op of DUAL_FILTER_HOOKS) pre(op, filterHandler, QUERY_ONLY);
+  for (const hook of REPLACE_HOOKS) {
+    schema.pre(hook, function (this: Query<unknown, unknown>) {
+      const value = getScopedValue(allowUnscoped, idType);
+      if (value === null) {
+        return;
+      }
+      const replacement = this.getUpdate();
+      if (isRecord(replacement)) {
+        forceStamp(replacement, tenantKey, value);
+        this.setUpdate(replacement);
+      }
+    });
+  }
 
-  const updateHandler = function (this: { getUpdate(): unknown; setUpdate(u: unknown): unknown }): void {
-    const value = scoped();
-    if (value === null) return;
-    this.setUpdate(sanitizeUpdate(this.getUpdate(), tenantKey, value));
-  };
-  for (const op of PURE_UPDATE_HOOKS) pre(op, updateHandler);
-  pre("updateOne", updateHandler, QUERY_ONLY);
-
-  const replaceHandler = function (this: { getUpdate(): unknown; setUpdate(u: unknown): unknown }): void {
-    const value = scoped();
-    if (value === null) return;
-    const replacement = this.getUpdate();
-    if (replacement && typeof replacement === "object") {
-      (replacement as Dict)[tenantKey] = value;
-      this.setUpdate(replacement);
+  schema.pre(
+    "updateOne",
+    { query: true, document: false },
+    function (this: Query<unknown, unknown>) {
+      const value = getScopedValue(allowUnscoped, idType);
+      if (value === null) {
+        return;
+      }
+      applyTenantFilter(this, tenantKey, value);
+      this.setUpdate(
+        sanitizeUpdate(
+          this.getUpdate() as Record<string, unknown> | null | undefined,
+          tenantKey,
+          value
+        )
+      );
     }
-  };
-  for (const op of PURE_REPLACE_HOOKS) pre(op, replaceHandler);
-  pre("replaceOne", replaceHandler, QUERY_ONLY);
+  );
 
-  pre("aggregate", function (this: { pipeline(): Dict[] }): void {
-    const value = scoped();
-    if (value !== null) injectAggregateMatch(this.pipeline(), tenantKey, value);
-  });
-
-  schema.pre("save", function (this: Dict): void {
-    const value = scoped();
-    if (value !== null) forceStamp(this, tenantKey, value);
-  });
-
-  pre("insertMany", function (next: (err?: Error | null) => void, docs: Dict[]): void {
-    try {
-      const value = scoped();
-      if (value !== null) for (const doc of docs) forceStamp(doc, tenantKey, value);
-      next();
-    } catch (err) {
-      next(err as Error);
+  schema.pre(
+    "deleteOne",
+    { query: true, document: false },
+    function (this: Query<unknown, unknown>) {
+      const value = getScopedValue(allowUnscoped, idType);
+      if (value === null) {
+        return;
+      }
+      applyTenantFilter(this, tenantKey, value);
     }
+  );
+
+  schema.pre("aggregate", function (this: Aggregate<unknown[]>) {
+    const value = getScopedValue(allowUnscoped, idType);
+    if (value === null) {
+      return;
+    }
+    injectAggregateMatch(
+      this.pipeline() as unknown as Array<Record<string, unknown>>,
+      tenantKey,
+      value
+    );
   });
 
-  pre("bulkWrite", function (next: (err?: Error | null) => void, ops: BulkOp[]): void {
+  schema.pre("save", function (this: Record<string, unknown>) {
+    const value = getScopedValue(allowUnscoped, idType);
+    if (value === null) {
+      return;
+    }
+    forceStamp(this, tenantKey, value);
+  });
+
+  schema.pre("insertMany", function (
+    next: (err?: CallbackError) => void,
+    docs: Array<Record<string, unknown>>
+  ) {
     try {
-      const value = scoped();
+      const value = getScopedValue(allowUnscoped, idType);
       if (value !== null) {
-        const scopedOps = scopeBulkOps(ops, tenantKey, value);
-        for (let i = 0; i < ops.length; i++) ops[i] = scopedOps[i];
+        for (const doc of docs) {
+          forceStamp(doc, tenantKey, value);
+        }
       }
       next();
-    } catch (err) {
-      next(err as Error);
+    } catch (error) {
+      next(error as CallbackError);
+    }
+  });
+
+  schema.pre("bulkWrite", function (
+    next: (err?: CallbackError) => void,
+    ops: Array<Record<string, unknown>>
+  ) {
+    try {
+      const value = getScopedValue(allowUnscoped, idType);
+      if (value !== null) {
+        ops.splice(0, ops.length, ...scopeBulkOps(ops, tenantKey, value));
+      }
+      next();
+    } catch (error) {
+      next(error as CallbackError);
     }
   });
 }

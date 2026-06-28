@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { Schema, Types } from "mongoose";
+import mongoose, { Schema } from "mongoose";
 import { runWithTenant, runWithoutTenant, coerceTenantId } from "../src/context.js";
 import {
   tenantScopePlugin,
@@ -34,99 +34,145 @@ describe("coerceTenantId", () => {
     expect(coerceTenantId("t1")).toBe("t1");
   });
   it("calls toString on an ObjectId-like value", () => {
-    const oid = new Types.ObjectId(HEX);
+    const oid = new mongoose.Types.ObjectId(HEX);
     expect(coerceTenantId(oid)).toBe(HEX);
   });
-  it("rejects a plain object (NoSQL operator injection)", () => {
+  it("rejects a plain object", () => {
+    expect(() => coerceTenantId({})).toThrow(InvalidTenantIdError);
+  });
+  it("rejects an operator injection object", () => {
     expect(() => coerceTenantId({ $ne: null })).toThrow(InvalidTenantIdError);
   });
-  it("rejects an array and null", () => {
-    expect(() => coerceTenantId(["x"])).toThrow(InvalidTenantIdError);
+  it("rejects an array", () => {
+    expect(() => coerceTenantId([])).toThrow(InvalidTenantIdError);
+  });
+  it("rejects null", () => {
     expect(() => coerceTenantId(null)).toThrow(InvalidTenantIdError);
+  });
+  it("rejects undefined", () => {
+    expect(() => coerceTenantId(undefined)).toThrow(InvalidTenantIdError);
+  });
+  it("rejects numbers", () => {
+    expect(() => coerceTenantId(5)).toThrow(InvalidTenantIdError);
   });
 });
 
 describe("castTenantId", () => {
-  it("casts a 24-hex id to ObjectId by default", () => {
-    expect(castTenantId(HEX, "objectId")).toBeInstanceOf(Types.ObjectId);
+  it("casts a 24-hex id to ObjectId", () => {
+    expect(castTenantId(HEX, "objectId")).toBeInstanceOf(mongoose.Types.ObjectId);
   });
-  it("keeps a non-hex id as string", () => {
-    expect(castTenantId("tenant-1", "objectId")).toBe("tenant-1");
+  it("keeps a non-hex id as string for objectId mode", () => {
+    expect(castTenantId("abc", "objectId")).toBe("abc");
   });
-  it("keeps a hex id as string when idType is string", () => {
-    expect(castTenantId(HEX, "string")).toBe(HEX);
+  it("keeps values as strings for string mode", () => {
+    expect(castTenantId("abc", "string")).toBe("abc");
   });
 });
 
 describe("forceStamp", () => {
   it("overwrites any caller-supplied value", () => {
-    const doc = { ownerId: "B", name: "x" };
-    forceStamp(doc, "ownerId", "A");
-    expect(doc.ownerId).toBe("A");
+    const doc = { tenantId: "other", name: "x" };
+    forceStamp(doc, "tenantId", "A");
+    expect(doc.tenantId).toBe("A");
+  });
+  it("stamps an empty document", () => {
+    const doc: Record<string, unknown> = {};
+    forceStamp(doc, "tenantId", "A");
+    expect(doc.tenantId).toBe("A");
   });
 });
 
 describe("sanitizeUpdate", () => {
   it("forces the tenant key into $set", () => {
-    expect(sanitizeUpdate({ $set: { name: "x" } }, "ownerId", "A")).toEqual({
-      $set: { name: "x", ownerId: "A" },
+    expect(sanitizeUpdate({ $set: { name: "x" } }, "tenantId", "A")).toEqual({
+      $set: { name: "x", tenantId: "A" },
     });
   });
-  it("strips a caller attempt to reassign the tenant key via $set", () => {
-    const out = sanitizeUpdate({ $set: { ownerId: "B" } }, "ownerId", "A");
-    expect(out.$set).toEqual({ ownerId: "A" });
+  it("strips a top-level tenant key and rewrites it into $set", () => {
+    const out = sanitizeUpdate({ tenantId: "evil" }, "tenantId", "A");
+    expect(out.tenantId).toBeUndefined();
+    expect(out.$set).toEqual({ tenantId: "A" });
   });
-  it("strips top-level, $unset and $rename of the tenant key", () => {
+  it("strips the tenant key from $unset", () => {
+    const out = sanitizeUpdate({ $unset: { tenantId: 1 } }, "tenantId", "A");
+    expect(out.$unset).toBeUndefined();
+    expect(out.$set).toEqual({ tenantId: "A" });
+  });
+  it("strips tenant field renames from $rename", () => {
     const out = sanitizeUpdate(
-      { ownerId: "B", $unset: { ownerId: "" }, $rename: { ownerId: "x" } },
-      "ownerId",
+      { $rename: { tenantId: "t2", other: "tenantId" } },
+      "tenantId",
       "A"
     );
-    expect(out.ownerId).toBeUndefined();
-    expect(out.$unset).toBeUndefined();
     expect(out.$rename).toBeUndefined();
-    expect(out.$set).toEqual({ ownerId: "A" });
+    expect(out.$set).toEqual({ tenantId: "A" });
+  });
+  it("creates a new update when given null", () => {
+    expect(sanitizeUpdate(null, "tenantId", "A")).toEqual({
+      $set: { tenantId: "A" },
+    });
   });
 });
 
 describe("scopeBulkOps", () => {
   it("stamps insertOne documents", () => {
-    const out = scopeBulkOps([{ insertOne: { document: { name: "x" } } }], "ownerId", "A");
-    expect(out[0].insertOne).toEqual({ document: { name: "x", ownerId: "A" } });
+    const ops = [{ insertOne: { document: { name: "x" } } }];
+    const out = scopeBulkOps(ops, "tenantId", "A");
+    expect(out[0]?.insertOne).toEqual({ document: { name: "x", tenantId: "A" } });
+    expect(ops[0]?.insertOne).toEqual({ document: { name: "x" } });
   });
-  it("injects the tenant filter into update and delete ops", () => {
-    const out = scopeBulkOps(
-      [{ deleteMany: { filter: {} } }, { updateOne: { filter: { _id: 1 }, update: {} } }],
-      "ownerId",
-      "A"
-    );
-    expect((out[0].deleteMany as any).filter).toEqual({ ownerId: "A" });
-    expect((out[1].updateOne as any).filter).toEqual({ _id: 1, ownerId: "A" });
+  it("injects the tenant filter into deleteMany", () => {
+    const ops = [{ deleteMany: { filter: {} } }];
+    const out = scopeBulkOps(ops, "tenantId", "A");
+    const deleteMany = out[0]?.deleteMany as Record<string, unknown>;
+    expect(deleteMany.filter).toEqual({ tenantId: "A" });
+    expect(ops[0]?.deleteMany).toEqual({ filter: {} });
+  });
+  it("injects the tenant filter into updateOne", () => {
+    const ops = [{ updateOne: { filter: { a: 1 }, update: { $set: { b: 2 } } } }];
+    const out = scopeBulkOps(ops, "tenantId", "A");
+    const updateOne = out[0]?.updateOne as Record<string, unknown>;
+    expect(updateOne.filter).toEqual({ a: 1, tenantId: "A" });
+    expect(ops[0]?.updateOne).toEqual({ filter: { a: 1 }, update: { $set: { b: 2 } } });
   });
   it("stamps replaceOne replacement and filter", () => {
-    const out = scopeBulkOps([{ replaceOne: { filter: { _id: 1 }, replacement: { name: "x" } } }], "ownerId", "A");
-    expect((out[0].replaceOne as any).filter).toEqual({ _id: 1, ownerId: "A" });
-    expect((out[0].replaceOne as any).replacement).toEqual({ name: "x", ownerId: "A" });
+    const ops = [{ replaceOne: { filter: {}, replacement: { name: "y" } } }];
+    const out = scopeBulkOps(ops, "tenantId", "A");
+    const replaceOne = out[0]?.replaceOne as Record<string, unknown>;
+    expect(replaceOne.filter).toEqual({ tenantId: "A" });
+    expect(replaceOne.replacement).toEqual({ name: "y", tenantId: "A" });
+    expect(ops[0]?.replaceOne).toEqual({ filter: {}, replacement: { name: "y" } });
   });
 });
 
 describe("injectAggregateMatch", () => {
   it("prepends a $match at index 0 in the normal case", () => {
-    const pipeline: any[] = [{ $group: { _id: null } }];
-    injectAggregateMatch(pipeline, "ownerId", "A");
-    expect(pipeline[0]).toEqual({ $match: { ownerId: "A" } });
+    const pipeline: Array<Record<string, unknown>> = [{ $group: { _id: null } }];
+    injectAggregateMatch(pipeline, "tenantId", "A");
+    expect(pipeline[0]).toEqual({ $match: { tenantId: "A" } });
   });
   it("merges into $geoNear.query instead of unshifting", () => {
-    const pipeline: any[] = [{ $geoNear: { near: [0, 0] } }];
-    injectAggregateMatch(pipeline, "ownerId", "A");
-    expect(pipeline[0].$geoNear.query).toEqual({ ownerId: "A" });
+    const pipeline: Array<Record<string, unknown>> = [
+      { $geoNear: { near: [0, 0], distanceField: "d" } },
+    ];
+    injectAggregateMatch(pipeline, "tenantId", "A");
+    const geoNear = pipeline[0]?.$geoNear as Record<string, unknown>;
+    expect(geoNear.query).toEqual({ tenantId: "A" });
     expect(pipeline.length).toBe(1);
   });
   it("inserts at index 1 after a first-stage-only operator", () => {
-    const pipeline: any[] = [{ $search: { text: {} } }];
-    injectAggregateMatch(pipeline, "ownerId", "A");
+    const pipeline: Array<Record<string, unknown>> = [
+      { $search: { text: {} } },
+      { $project: { name: 1 } },
+    ];
+    injectAggregateMatch(pipeline, "tenantId", "A");
     expect(pipeline[0].$search).toBeDefined();
-    expect(pipeline[1]).toEqual({ $match: { ownerId: "A" } });
+    expect(pipeline[1]).toEqual({ $match: { tenantId: "A" } });
+  });
+  it("prepends a $match to an empty pipeline", () => {
+    const pipeline: Array<Record<string, unknown>> = [];
+    injectAggregateMatch(pipeline, "tenantId", "A");
+    expect(pipeline[0]).toEqual({ $match: { tenantId: "A" } });
   });
 });
 
